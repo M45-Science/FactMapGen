@@ -7,7 +7,49 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
+
+func TestLoginThrottleLimitsUsernameAndGlobalAttempts(t *testing.T) {
+	var throttle loginThrottle
+	now := time.Date(2026, 12, 27, 0, 0, 0, 0, time.UTC)
+	for i := 0; i < loginUserLimit; i++ {
+		if ok, _ := throttle.allow(" Admin ", now); !ok {
+			t.Fatalf("attempt %d unexpectedly throttled", i+1)
+		}
+	}
+	if ok, retry := throttle.allow("admin", now); ok || retry != loginWindowLength {
+		t.Fatalf("same username after limit: allowed=%v retry=%v", ok, retry)
+	}
+	for i := loginUserLimit; i < loginGlobalLimit; i++ {
+		if ok, _ := throttle.allow(strings.Repeat("u", i+1), now); !ok {
+			t.Fatalf("distinct username %d unexpectedly throttled", i)
+		}
+	}
+	if ok, _ := throttle.allow("another", now); ok {
+		t.Fatal("global login limit did not throttle")
+	}
+	if ok, _ := throttle.allow("admin", now.Add(loginWindowLength)); !ok {
+		t.Fatal("login limit did not expire")
+	}
+}
+
+func TestLoginHandlerReturnsRetryAfterWhenThrottled(t *testing.T) {
+	auth, password := newTestAuthStore(t)
+	srv := &server{auth: auth}
+	now := time.Now()
+	for i := 0; i < loginUserLimit; i++ {
+		if ok, _ := auth.loginThrottle.allow("admin", now); !ok {
+			t.Fatal("failed to seed login throttle")
+		}
+	}
+	req := httptest.NewRequest(http.MethodPost, "/api/session", strings.NewReader(`{"username":"admin","password":"`+password+`"}`))
+	rec := httptest.NewRecorder()
+	srv.handleSession(rec, req)
+	if rec.Code != http.StatusTooManyRequests || rec.Header().Get("Retry-After") == "" {
+		t.Fatalf("throttled login status=%d retry-after=%q", rec.Code, rec.Header().Get("Retry-After"))
+	}
+}
 
 func newTestAuthStore(t *testing.T) (*authStore, string) {
 	t.Helper()

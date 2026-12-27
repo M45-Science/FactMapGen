@@ -14,6 +14,7 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	_ "modernc.org/sqlite"
@@ -23,10 +24,66 @@ const (
 	sessionCookieName = "factmapgen_session"
 	sessionDuration   = 7 * 24 * time.Hour
 	passwordIters     = 210000
+	loginWindowLength = time.Minute
+	loginUserLimit    = 5
+	loginGlobalLimit  = 60
 )
 
 type authStore struct {
-	db *sql.DB
+	db            *sql.DB
+	loginThrottle loginThrottle
+}
+
+type loginWindow struct {
+	started  time.Time
+	attempts int
+}
+
+type loginThrottle struct {
+	mu     sync.Mutex
+	global loginWindow
+	users  map[[32]byte]loginWindow
+}
+
+func (l *loginThrottle) allow(username string, now time.Time) (bool, time.Duration) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+
+	if now.Sub(l.global.started) >= loginWindowLength {
+		l.global = loginWindow{started: now}
+	}
+	if l.users == nil {
+		l.users = make(map[[32]byte]loginWindow)
+	}
+	for key, window := range l.users {
+		if now.Sub(window.started) >= loginWindowLength {
+			delete(l.users, key)
+		}
+	}
+	key := sha256.Sum256([]byte(normalizeUsername(username)))
+	window, exists := l.users[key]
+	if !exists {
+		window = loginWindow{started: now}
+	}
+	if l.global.attempts >= loginGlobalLimit || window.attempts >= loginUserLimit {
+		var retry time.Duration
+		if l.global.attempts >= loginGlobalLimit {
+			retry = l.global.started.Add(loginWindowLength).Sub(now)
+		}
+		if window.attempts >= loginUserLimit {
+			if userRetry := window.started.Add(loginWindowLength).Sub(now); userRetry > retry {
+				retry = userRetry
+			}
+		}
+		if retry < time.Second {
+			retry = time.Second
+		}
+		return false, retry
+	}
+	l.global.attempts++
+	window.attempts++
+	l.users[key] = window
+	return true, 0
 }
 
 type authUser struct {
@@ -426,6 +483,11 @@ func (s *server) handleSession(w http.ResponseWriter, r *http.Request) {
 		var req loginRequest
 		if err := decodeJSONRequest(r, &req); err != nil {
 			writeError(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		if allowed, retry := s.auth.loginThrottle.allow(req.Username, time.Now()); !allowed {
+			w.Header().Set("Retry-After", strconv.Itoa(int((retry+time.Second-1)/time.Second)))
+			writeError(w, http.StatusTooManyRequests, "too many login attempts; try again later")
 			return
 		}
 		user, err := s.auth.authenticate(req.Username, req.Password)

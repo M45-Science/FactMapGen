@@ -205,7 +205,7 @@ func (r profileRef) readOnly() bool {
 }
 
 func main() {
-	addr := flag.String("addr", ":8080", "HTTP listen address")
+	addr := flag.String("addr", "127.0.0.1:8080", "HTTP listen address (defaults to loopback for a local TLS proxy)")
 	customPresetDir := "presets"
 	defaultPresetDir := "default-presets"
 	flag.StringVar(&customPresetDir, "presets", customPresetDir, "server-side custom map preset directory")

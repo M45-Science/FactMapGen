@@ -18,6 +18,10 @@ Standalone Fast previews matched Factorio 2.1.23 pixel for pixel on all five pla
 
 Fast previews are available for all five planets without signing in.
 
+## Running the server
+
+`go run .` binds HTTP to `127.0.0.1:8080` by default for a local TLS proxy. Set `-addr` explicitly to use another address. Login attempts are limited to five per username and 60 total per minute; excess requests receive HTTP 429 with `Retry-After`.
+
 ![FactMapGen preview of Nauvis](docs/preview.png)
 
 ## License

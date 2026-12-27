@@ -1,11 +1,30 @@
 package main
 
 import (
+	"bytes"
+	"compress/zlib"
+	"encoding/base64"
 	"encoding/json"
 	"os"
 	"reflect"
+	"strings"
 	"testing"
 )
+
+func TestMapExchangeRejectsOversizedDecompressedPayload(t *testing.T) {
+	var compressed bytes.Buffer
+	zw := zlib.NewWriter(&compressed)
+	if _, err := zw.Write(bytes.Repeat([]byte{'x'}, maxMapExchangeDecodedBytes+1)); err != nil {
+		t.Fatal(err)
+	}
+	if err := zw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	input := ">>>" + base64.StdEncoding.EncodeToString(compressed.Bytes()) + "<<<"
+	if _, err := ParseMapExchangeString(input); err == nil || !strings.Contains(err.Error(), "exceeds") {
+		t.Fatalf("oversized exchange error = %v, want size limit", err)
+	}
+}
 
 // The shared URL came from SoftMod via ChatWire. Expected settings were
 // independently decoded by helpers.parse_map_exchange_string in Factorio 2.1.23.
